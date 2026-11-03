@@ -10,6 +10,9 @@ This version respects the standard defined during MPEG meeting 155.
 
 # Installation
 
+**WARNING:** Ensure that Git is installed with LFS (https://git-lfs.com/). 
+If not, the dynamic library files (.dll, .so, .dylib, ...) will not be downloaded.
+
 1. Open `Window > Package Manager`
 2. Click <kbd>+</kbd>
 3. Select <kbd>Add Package from git URL</kbd>
