@@ -210,7 +210,7 @@ public class ArfParser
                             component.blendshapeSet = meshBlendshapeSet.id;
                         }
                         catch(Exception e) {
-                            throw new Exception($"Error setting blendshape set of mesh {mesh.id}, lod {options.lodName}, asset {asset.id}: {e.Message}");
+                            throw new Exception($"Error setting blendshape set of mesh {mesh.id}, lod {options.lodName}, asset {asset.id}: {e.Message}\n{e.StackTrace}");
                         }
                     }
                 }

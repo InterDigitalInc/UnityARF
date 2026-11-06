@@ -74,12 +74,38 @@ public class GltfParser
             Debug.LogWarning("No primitive in mesh");
             return;
         }
+        if (mesh.primitives.Count == 1) 
+        {
+            Primitive primitive = mesh.primitives[0];
+            if (primitive.mode == PrimitiveMode.TRIANGLES) {
+                SetTriangleMesh(renderer, mesh, 0, options);
+            }
+            else if (options.loadGaussianSplatting && primitive.mode == PrimitiveMode.POINTS) {
+                SetGaussianSplattingMesh(renderer, mesh, 0, options);
+            }
+            else {
+                Debug.LogWarning("Only TRIANGLES primitives are supported");
+            }
+        }
+        else if (mesh.primitives.Count == 2) 
+        {
+            Primitive primitive = mesh.primitives[1];
+            if (options.loadGaussianSplatting && primitive.mode == PrimitiveMode.POINTS) {
+                SetGaussianSplattingMesh(renderer, mesh, 1, options);
+            }
+        }
+        else {
+            Debug.LogWarning("Unsupported number of primitives");
+        }
+    }
 
+    public uint[] SetTriangleMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex, ArfParserOptions options)
+    {
         // Parse primitive
-        Primitive primitive = mesh.primitives[0];
+        Primitive primitive = mesh.primitives[primitiveIndex];
         if (primitive.mode != PrimitiveMode.TRIANGLES) {
             Debug.LogWarning("Only TRIANGLES primitives are supported");
-            return;
+            return null;
         }
         UnityEngine.Mesh unityMesh = new UnityEngine.Mesh();
         if (cache != null) {
@@ -191,18 +217,11 @@ public class GltfParser
 
         renderer.sharedMesh = unityMesh;
 
+        return indexValues;
+    }
 
-        // Gaussian Splatting
-        if (!options.loadGaussianSplatting)
-        {
-            if (mesh.primitives.Count != 1) {
-                Debug.LogWarning("meshes with more than one primitive are not supported; only the first one is used");
-                return;
-            }
-        }
-        if (mesh.primitives.Count == 1) {
-            return;
-        }
+    public void SetGaussianSplattingMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex, ArfParserOptions options)
+    {
 
         var type = Type.GetType("Interdigital.Arf.MergedGaussianRenderer, UnityARF.UnitySplats");
         if (type == null) {
@@ -210,7 +229,7 @@ public class GltfParser
             return;
         }
 
-        primitive = mesh.primitives[1];
+        Primitive primitive = mesh.primitives[primitiveIndex];
         if (primitive.mode != PrimitiveMode.POINTS) {
             Debug.LogWarning("Only POINTS primitives are supported for Gaussians Splatting");
             return;
@@ -281,18 +300,12 @@ public class GltfParser
             bool dcFromColor0 = shEncoding.dcFromColor0;
 
             var stitching = MPEG_gaussian_splatting_transport.stitching;
-            if (stitching.mesh != mesh.GetPropertyIndex()) {
-                throw new SystemException("Only Gaussian Splatting defined in the same mesh is supported");
-            }
-            if (stitching.primitive != 0) {
-                throw new SystemException("Only Gaussian Splatting defined in the second primitive is supported");
-            }
-
             model.SetStitching(
                 stitching.faces.GetTensor(), 
                 stitching.weights.GetTensor(), 
                 stitching.displacement.GetTensor()
             );
+            uint[] indexValues = SetTriangleMesh(renderer, stitching.mesh, stitching.primitive, options);
 
             var bakedMesh = renderer.gameObject.AddComponent<BakedMesh>();
             var updater = renderer.gameObject.AddComponent<GaussianStitchingUpdater>();
