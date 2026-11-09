@@ -15,6 +15,7 @@ namespace Interdigital.Arf
         private Vector3Int[] triangleVertices;
         private Vector3[] weights;
         private Vector3[] displacements;
+        private float[] distances;
 
         public int Count => triangleVertices?.Length ?? 0;
 
@@ -35,14 +36,15 @@ namespace Interdigital.Arf
 
             uint[] faceIds = model.faces.GetValues<uint>();
             float[] bary = model.baryCenters.GetValues<float>();
-            float[] offsets = model.displacements.GetValues<float>();
+            bool useDistances = !ReferenceEquals(model.distances, null);
+            float[] offsets = useDistances ? model.distances.GetValues<float>() : model.displacements.GetValues<float>();
             int count = checked((int)model.count);
-            if (faceIds.Length != count || bary.Length != 3 * count || offsets.Length != 3 * count)
+            if (faceIds.Length != count || bary.Length != 3 * count || offsets.Length != (useDistances ? count : 3 * count))
                 throw new ArgumentException("Stitching data does not match the splat count.", nameof(model));
 
             var indices = new Vector3Int[count];
             var normalizedWeights = new Vector3[count];
-            var unityOffsets = new Vector3[count];
+            var unityOffsets = useDistances ? null : new Vector3[count];
             uint vertexCount = checked((uint)source.sharedMesh.vertexCount);
             uint faceCount = checked((uint)(sourceIndices.Length / 3));
             for (int g = 0; g < count; g++)
@@ -67,15 +69,24 @@ namespace Interdigital.Arf
                     throw new ArgumentException($"Gaussian {g} has invalid barycentric weights.", nameof(model));
                 normalizedWeights[g] = new Vector3(w0 / sum, w1 / sum, w2 / sum);
 
-                if (!IsFinite(offsets[k]) || !IsFinite(offsets[k + 1]) || !IsFinite(offsets[k + 2]))
-                    throw new ArgumentException($"Gaussian {g} has an invalid displacement.", nameof(model));
-                // glTF positions and displacements are converted from LUF to Unity RUF.
-                unityOffsets[g] = new Vector3(-offsets[k], offsets[k + 1], offsets[k + 2]);
+                if (useDistances)
+                {
+                    if (!IsFinite(offsets[g]))
+                        throw new ArgumentException($"Gaussian {g} has an invalid distance.", nameof(model));
+                }
+                else
+                {
+                    if (!IsFinite(offsets[k]) || !IsFinite(offsets[k + 1]) || !IsFinite(offsets[k + 2]))
+                        throw new ArgumentException($"Gaussian {g} has an invalid displacement.", nameof(model));
+                    // glTF positions and displacements are converted from LUF to Unity RUF.
+                    unityOffsets[g] = new Vector3(-offsets[k], offsets[k + 1], offsets[k + 2]);
+                }
             }
 
             triangleVertices = indices;
             weights = normalizedWeights;
             displacements = unityOffsets;
+            distances = useDistances ? offsets : null;
         }
 
         public void WritePositions(BakedMesh baked, Vector3[] destination, int offset, Matrix4x4 toRoot)
@@ -94,7 +105,17 @@ namespace Interdigital.Arf
                 Vector3 w = weights[g];
                 Vector3 local = w.x * vertices[triangle.x] +
                                 w.y * vertices[triangle.y] +
-                                w.z * vertices[triangle.z] + displacements[g];
+                                w.z * vertices[triangle.z];
+                if (distances != null)
+                {
+                    // Reverse the source winding to match the reflected Unity mesh triangles.
+                    // Recompute from the baked vertices so the offset follows deformation.
+                    Vector3 normal = Vector3.Cross(vertices[triangle.z] - vertices[triangle.x],
+                        vertices[triangle.y] - vertices[triangle.x]).normalized;
+                    local += normal * distances[g];
+                }
+                else
+                    local += displacements[g];
                 destination[offset + g] = toRoot.MultiplyPoint3x4(local);
             }
         }

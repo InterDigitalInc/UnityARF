@@ -27,6 +27,7 @@ namespace Interdigital.Arf
         [field: NonSerialized] public DataTree faces { get; private set; }
         [field: NonSerialized] public DataTree baryCenters { get; private set; }
         [field: NonSerialized] public DataTree displacements { get; private set; }
+        [field: NonSerialized] public DataTree distances { get; private set; }
 
         /// <summary>
         /// Takes ownership of all tensors after successful initialization. If validation fails,
@@ -70,7 +71,8 @@ namespace Interdigital.Arf
         public void SetStitching(
             DataTree faces,
             DataTree baryCenters,
-            DataTree displacements
+            DataTree displacements,
+            DataTree distances = null
         )
         {
             if (!initialized || disposed)
@@ -85,12 +87,18 @@ namespace Interdigital.Arf
                 throw new ArgumentException("The face tensor must have shape [gaussianCount].", nameof(faces));
 
             ValidateTensor(baryCenters, nameof(baryCenters), count, 3);
-            ValidateTensor(displacements, nameof(displacements), count, 3);
+            if (ReferenceEquals(displacements, null) == ReferenceEquals(distances, null))
+                throw new ArgumentException("Exactly one of displacements or distances is required.");
+            if (!ReferenceEquals(displacements, null))
+                ValidateTensor(displacements, nameof(displacements), count, 3);
+            else
+                ValidateTensor(distances, nameof(distances), count);
     
             isStitched = true;
             this.faces = faces;
             this.baryCenters = baryCenters;
             this.displacements = displacements;
+            this.distances = distances;
         }
 
         private static void ValidateTensor(DataTree tensor, string name, long expectedCount,
@@ -126,7 +134,8 @@ namespace Interdigital.Arf
             {
                 faces.Dispose();
                 baryCenters.Dispose();
-                displacements.Dispose();
+                if (!ReferenceEquals(displacements, null)) displacements.Dispose();
+                if (!ReferenceEquals(distances, null)) distances.Dispose();
             }
         }
 

@@ -246,6 +246,16 @@ public class GltfParser
             return;
         }
 
+        string scaleEncoding = "linear";
+        if (primitive.HasExtras())
+        {
+           var extras = primitive.extras;
+           if (extras.Has("scaleEncoding")) {
+                scaleEncoding = extras.Get("scaleEncoding").GetString();
+                Debug.Log(scaleEncoding);
+           }
+        }
+
         // Static model
         DataTree gsPositions = null;
         DataTree gsRotations = null;
@@ -261,6 +271,22 @@ public class GltfParser
             Debug.Log($"Found {gaussianCount} Gaussians");
             gsRotations = primitive.GetAttribute("KHR_gaussian_splatting:ROTATION").GetTensor();
             gsScales = primitive.GetAttribute("KHR_gaussian_splatting:SCALE").GetTensor();
+            if (scaleEncoding == "log")
+            {
+                if (gsScales.GetScalarType() != ScalarType.Float || gsScales.GetTensorDim() != 2 ||
+                    gsScales.GetTensorSize(0) != gaussianCount || gsScales.GetTensorSize(1) != 3)
+                    throw new ArgumentException("Gaussian scales must be a float tensor with shape [gaussianCount, 3].");
+
+                float[] logScales = gsScales.GetValues<float>();
+                var linearScales = new float[checked((int)gaussianCount), 3];
+                for (int gaussian = 0; gaussian < linearScales.GetLength(0); gaussian++)
+                    for (int axis = 0; axis < 3; axis++)
+                        linearScales[gaussian, axis] = Mathf.Exp(logScales[3 * gaussian + axis]);
+
+                DataTree encodedScales = gsScales;
+                gsScales = DataTree.CreateTensor(linearScales);
+                encodedScales.Dispose();
+            }
             gsOpacities = primitive.GetAttribute("KHR_gaussian_splatting:OPACITY").GetTensor();
             gsShs = LoadGaussianSphericalHarmonics(primitive, gaussianCount);
 
@@ -300,10 +326,14 @@ public class GltfParser
             bool dcFromColor0 = shEncoding.dcFromColor0;
 
             var stitching = MPEG_gaussian_splatting_transport.stitching;
+            bool useDistances = stitching.HasDistances();
+            if (!useDistances && !stitching.HasDisplacement())
+                throw new SystemException("Gaussian stitching requires distances or displacement.");
             model.SetStitching(
                 stitching.faces.GetTensor(), 
                 stitching.weights.GetTensor(), 
-                stitching.displacement.GetTensor()
+                useDistances ? null : stitching.displacement.GetTensor(),
+                useDistances ? stitching.distances.GetTensor() : null
             );
             uint[] indexValues = SetTriangleMesh(renderer, stitching.mesh, stitching.primitive, options);
 
