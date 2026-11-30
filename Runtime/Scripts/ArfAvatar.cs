@@ -52,10 +52,6 @@ public class ArfAvatar : MonoBehaviour
     /// <param name="arf"></param>
     public void InitNative(Arf arf)
     {
-        /*AnimationFramework f = new AnimationFramework("urn", "ANIMATION_FACE");
-        f.AddInput(AnimationValueType.Weight, "eyeLeft", AnimationLocationType.BlendshapeSet, 0);*/
-
-
         Preamble preamble = arf.preamble;
         SupportedAnimations supportedAnimations = preamble.supportedAnimations;
         if (supportedAnimations.HasFace()) 
@@ -64,9 +60,15 @@ public class ArfAvatar : MonoBehaviour
             { 
                 try 
                 {
-                    AnimationFramework framework = AnimationFramework.TryCreate(arf, "ANIMATION_FACE", urn);    
-                    if (framework == null) {
+                    AnimationFramework framework;
+                    if (AnimationFramework.Knows(urn)) {
                         framework = AnimationFramework.Create(urn);
+                    }
+                    else {
+                        framework = AnimationFramework.TryCreate(arf, "ANIMATION_FACE", urn);    
+                        if (framework == null) {
+                            throw new Exception("Unknown framework and unable to build it from assets");
+                        }
                     }
                     faceAnimations[urn] = framework;
                     faceMappers[urn] = new AnimationMapper(arf, framework);
@@ -82,9 +84,15 @@ public class ArfAvatar : MonoBehaviour
             { 
                 try 
                 {
-                    AnimationFramework framework = AnimationFramework.TryCreate(arf, "ANIMATION_BODY", urn);    
-                    if (framework == null) {
+                    AnimationFramework framework;
+                    if (AnimationFramework.Knows(urn)) {
                         framework = AnimationFramework.Create(urn);
+                    }
+                    else {
+                        framework = AnimationFramework.TryCreate(arf, "ANIMATION_BODY", urn);    
+                        if (framework == null) {
+                            throw new Exception("Unknown framework and unable to build it from assets");
+                        }
                     }
                     bodyAnimations[urn] = framework;
                     bodyMappers[urn] = new AnimationMapper(arf, framework);

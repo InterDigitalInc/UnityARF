@@ -252,7 +252,6 @@ public class GltfParser
            var extras = primitive.extras;
            if (extras.Has("scaleEncoding")) {
                 scaleEncoding = extras.Get("scaleEncoding").GetString();
-                Debug.Log(scaleEncoding);
            }
         }
 
