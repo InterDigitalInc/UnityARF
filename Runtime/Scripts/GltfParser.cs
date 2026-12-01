@@ -74,28 +74,44 @@ public class GltfParser
             Debug.LogWarning("No primitive in mesh");
             return;
         }
-        if (mesh.primitives.Count == 1) 
+        if (options.loadGaussianSplatting)
         {
-            Primitive primitive = mesh.primitives[0];
-            if (primitive.mode == PrimitiveMode.TRIANGLES) {
-                SetTriangleMesh(renderer, mesh, 0, options);
+            if (mesh.primitives.Count == 1) 
+            {
+                Primitive primitive = mesh.primitives[0];
+                if (primitive.mode == PrimitiveMode.TRIANGLES) {
+                    SetTriangleMesh(renderer, mesh, 0, options);
+                }
+                else if (primitive.mode == PrimitiveMode.POINTS) {
+                    SetGaussianSplattingMesh(renderer, mesh, 0, options);
+                }
+                else {
+                    Debug.LogWarning("Only TRIANGLES or POINTS primitives are supported");
+                }
             }
-            else if (options.loadGaussianSplatting && primitive.mode == PrimitiveMode.POINTS) {
-                SetGaussianSplattingMesh(renderer, mesh, 0, options);
+            else if (mesh.primitives.Count == 2) 
+            {
+                Primitive primitive = mesh.primitives[1];
+                if (primitive.mode == PrimitiveMode.POINTS) {
+                    SetGaussianSplattingMesh(renderer, mesh, 1, options);
+                }
+                else {
+                    Debug.LogWarning("Expect second primitive to be POINTS");
+                }
             }
             else {
-                Debug.LogWarning("Only TRIANGLES primitives are supported");
+                Debug.LogWarning("Unsupported number of primitives");
             }
         }
-        else if (mesh.primitives.Count == 2) 
+        else
         {
-            Primitive primitive = mesh.primitives[1];
-            if (options.loadGaussianSplatting && primitive.mode == PrimitiveMode.POINTS) {
-                SetGaussianSplattingMesh(renderer, mesh, 1, options);
+            foreach(Primitive primitive in mesh.primitives)
+            {
+                if (primitive.mode == PrimitiveMode.TRIANGLES) {
+                    SetTriangleMesh(renderer, mesh, primitive.GetPropertyIndex(), options);
+                    break;
+                }
             }
-        }
-        else {
-            Debug.LogWarning("Unsupported number of primitives");
         }
     }
 

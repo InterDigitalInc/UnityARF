@@ -10,11 +10,14 @@ using Interdigital.Gltf2;
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Text;
 using Unity.VectorGraphics;
+using UnityEditor.VersionControl;
 using UnityEngine;
 using UnityEngine.UIElements;
+using UnityEngine.XR;
 
 namespace Interdigital {
 namespace Arf {
@@ -164,6 +167,7 @@ public class ArfParser
                 }
             }
 
+            var renderers = new Dictionary<long,(ArfComponent,SkinnedMeshRenderer)>();
             for(long lodMeshIndex = 0; lodMeshIndex < lod.meshes.Count; lodMeshIndex++)
             {
                 long meshId = lod.meshes.GetValue(lodMeshIndex);
@@ -172,84 +176,66 @@ public class ArfParser
                     continue;
                 }
                 Interdigital.Arf.Mesh mesh = arf.components.meshes[meshId];
-                //Debug.Log($"Load Mesh {mesh.name}...");
-                GameObject meshGO = new GameObject(mesh.name);
-                meshGO.transform.SetParent(assetGO.transform);
-
-                ArfComponent component = meshGO.AddComponent<ArfComponent>();
-                component.asset = asset.id;
-                component.mesh = mesh.id;
-
-                SkinnedMeshRenderer renderer = meshGO.AddComponent<SkinnedMeshRenderer>();
-                try { 
-                    SetMesh(renderer, mesh, options);
-                }
-                catch(Exception e) {
-                    throw new Exception($"Error setting mesh {mesh.id}, lod {options.lodName}, asset {asset.id}: {e.Message}");
-                }
-
-                if (options.loadBlendshapes) 
-                {
-                    Interdigital.Arf.BlendshapeSet meshBlendshapeSet = null;
-                    for(long lodBSIndex = 0; lodBSIndex < lod.blendshapeSets.Count; lodBSIndex++)
-                    {
-                        long blendshapeSetId = lod.blendshapeSets.GetValue(lodBSIndex);
-                        if (!arf.components.blendshapeSets.Has(blendshapeSetId)) {
-                            //Debug.LogWarning($"Invalid blendshape set id {blendshapeSetId}");
-                            continue;
-                        }
-                        Interdigital.Arf.BlendshapeSet blendshapeSet = arf.components.blendshapeSets[blendshapeSetId];
-                        if (blendshapeSet.baseMesh == mesh) {
-                            meshBlendshapeSet = blendshapeSet;
-                            break;
-                        }
-                    }
-                    if (meshBlendshapeSet != null) { 
-                        try { 
-                            SetMeshBlendshapeSet(renderer, meshBlendshapeSet);
-                            component.blendshapeSet = meshBlendshapeSet.id;
-                        }
-                        catch(Exception e) {
-                            throw new Exception($"Error setting blendshape set of mesh {mesh.id}, lod {options.lodName}, asset {asset.id}: {e.Message}\n{e.StackTrace}");
-                        }
-                    }
-                }
-
-                if (options.loadSkins)
-                { 
-                    Interdigital.Arf.Skin meshSkin = null;
-                    for(long lodSkinIndex = 0; lodSkinIndex < lod.skins.Count; lodSkinIndex++)
-                    {
-                        long skinId = lod.skins.GetValue(lodSkinIndex);
-                        if (!arf.components.skins.Has(skinId)) {
-                            //Debug.LogWarning($"Invalid skin id {skinId}");
-                            continue;
-                        }
-                        Interdigital.Arf.Skin skin = arf.components.skins[skinId];                    
-                        if (skin.mesh == mesh) {
-                            meshSkin = skin;
-                            break;
-                        }
-                    }
-                    if (meshSkin != null) { 
-                        try { 
-                            SetMeshSkin(renderer, meshSkin, skeletons);
-                            component.skeleton = meshSkin.skeleton.id;
-                        }
-                        catch(Exception e) {
-                            Debug.LogError(e.StackTrace);
-                            throw new Exception($"Error setting skin of mesh {mesh.id}, lod {options.lodName}, asset {asset.id}: {e.Message}");
-                        }
-                    }
-                }
-
-                /*string outputDir = $"C:\\temp\\unity\\Imed\\{asset.name}\\{mesh.name}";
-                System.IO.Directory.CreateDirectory(outputDir);
-                UnityConvert.saveVector3Ds($"{outputDir}\\vertices.txt", renderer.sharedMesh.vertices);
-                UnityConvert.saveBoneWeights($"{outputDir}\\boneWeights.txt", renderer.sharedMesh.boneWeights);
-                UnityConvert.saveMatrix4x4s($"{outputDir}\\ibm.txt", renderer.sharedMesh.bindposes);
-                UnityConvert.saveTransforms($"{outputDir}\\transforms.txt", renderer.bones);*/
+                renderers[mesh.id] = LoadMesh(mesh, asset.id, assetGO.transform, options);
             }
+
+            if (options.loadSkins)
+            { 
+                for(long lodSkinIndex = 0; lodSkinIndex < lod.skins.Count; lodSkinIndex++)
+                {
+                    long skinId = lod.skins.GetValue(lodSkinIndex);
+                    if (!arf.components.skins.Has(skinId)) {
+                        Debug.LogWarning($"Invalid skin id {skinId}");
+                        continue;
+                    }
+                    Interdigital.Arf.Skin skin = arf.components.skins[skinId];
+                    if (!renderers.ContainsKey(skin.mesh.id)) 
+                    {
+                        Interdigital.Arf.Mesh mesh = arf.components.meshes[skin.mesh.id];
+                        renderers[skin.mesh.id] = LoadMesh(mesh, asset.id, assetGO.transform, options);
+                    }
+                    var (component, renderer) = renderers[skin.mesh.id];
+                    try { 
+                        SetMeshSkin(renderer, skin, skeletons);
+                        component.skeleton = skin.skeleton.id;
+                    }
+                    catch(Exception e) {
+                        throw new Exception($"Error setting skin {skinId}, lod {options.lodName}, asset {asset.id}: {e.Message}\n{e.StackTrace}");
+                    }
+                }
+            }
+
+            if (options.loadBlendshapes) 
+            {
+                for(long lodBSIndex = 0; lodBSIndex < lod.blendshapeSets.Count; lodBSIndex++)
+                {
+                    long blendshapeSetId = lod.blendshapeSets.GetValue(lodBSIndex);
+                    if (!arf.components.blendshapeSets.Has(blendshapeSetId)) {
+                        Debug.LogWarning($"Invalid blendshape set id {blendshapeSetId}");
+                        continue;
+                    }
+                    Interdigital.Arf.BlendshapeSet blendshapeSet = arf.components.blendshapeSets[blendshapeSetId];
+                    if (!renderers.ContainsKey(blendshapeSet.baseMesh.id)) {
+                        Debug.LogWarning($"Blendshape set {blendshapeSetId} references invalid Mesh {blendshapeSet.baseMesh.id}");
+                        continue;
+                    }
+                    var (component, renderer) = renderers[blendshapeSet.baseMesh.id];
+                    try { 
+                        SetMeshBlendshapeSet(renderer, blendshapeSet);
+                        component.blendshapeSet = blendshapeSet.id;
+                    }
+                    catch(Exception e) {
+                        throw new Exception($"Error setting blendshape set {blendshapeSetId}, lod {options.lodName}, asset {asset.id}: {e.Message}\n{e.StackTrace}");
+                    }
+                }
+            }
+
+            /*string outputDir = $"C:\\temp\\unity\\Imed\\{asset.name}\\{mesh.name}";
+            System.IO.Directory.CreateDirectory(outputDir);
+            UnityConvert.saveVector3Ds($"{outputDir}\\vertices.txt", renderer.sharedMesh.vertices);
+            UnityConvert.saveBoneWeights($"{outputDir}\\boneWeights.txt", renderer.sharedMesh.boneWeights);
+            UnityConvert.saveMatrix4x4s($"{outputDir}\\ibm.txt", renderer.sharedMesh.bindposes);
+            UnityConvert.saveTransforms($"{outputDir}\\transforms.txt", renderer.bones);*/
         }
 
         if (options.loadGaussianSplatting && avatar.GetComponentInChildren<GaussianModel>(true) != null)
@@ -263,6 +249,26 @@ public class ArfParser
         }
 
         return avatar;
+    }
+
+    public (ArfComponent,SkinnedMeshRenderer) LoadMesh(Mesh mesh, long assetId, Transform parent, ArfParserOptions options)
+    {
+        //Debug.Log($"Load Mesh {mesh.name}...");
+        GameObject meshGO = new GameObject(mesh.name);
+        meshGO.transform.SetParent(parent);
+
+        ArfComponent component = meshGO.AddComponent<ArfComponent>();
+        component.asset = assetId;
+        component.mesh = mesh.id;
+
+        SkinnedMeshRenderer renderer = meshGO.AddComponent<SkinnedMeshRenderer>();
+        try { 
+            SetMesh(renderer, mesh, options);
+        }
+        catch(Exception e) {
+            throw new Exception($"Error setting mesh {mesh.id}, lod {options.lodName}, asset {assetId}: {e.Message}", e);
+        }
+        return (component, renderer);
     }
 
     public UnitySkeleton LoadSkeleton(Interdigital.Arf.Skeleton skeleton, Transform transform, bool transposeNodeTransforms = false, bool transposeInverseBindMatrices = false)

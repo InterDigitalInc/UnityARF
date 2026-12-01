@@ -4,6 +4,9 @@
 // See LICENSE under the root folder.
 //
 using System;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
 using UnityEngine;
 
 namespace Interdigital.Arf
@@ -12,16 +15,46 @@ namespace Interdigital.Arf
     [RequireComponent(typeof(BakedMesh))]
     public sealed class GaussianStitchingUpdater : MonoBehaviour
     {
-        private Vector3Int[] triangleVertices;
-        private Vector3[] weights;
-        private Vector3[] displacements;
-        private float[] distances;
+        private const int JobBatchSize = 4096;
 
-        public int Count => triangleVertices?.Length ?? 0;
+        private NativeArray<Vector3Int> triangleVertices;
+        private NativeArray<Vector3> weights;
+        private NativeArray<Vector3> displacements;
+        private bool useDistances;
+
+        public int Count => triangleVertices.IsCreated ? triangleVertices.Length : 0;
+
+        [BurstCompile(CompileSynchronously = true)]
+        private struct WritePositionsJob : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<Vector3Int> Triangles;
+            [ReadOnly] public NativeArray<Vector3> Weights;
+            [ReadOnly] public NativeArray<Vector3> Displacements;
+            [ReadOnly] public NativeArray<Vector3> Vertices;
+            [WriteOnly] public NativeArray<Vector3> Destination;
+            public Matrix4x4 ToRoot;
+            public bool UseDistances;
+
+            public void Execute(int g)
+            {
+                Vector3Int triangle = Triangles[g];
+                Vector3 w = Weights[g];
+                Vector3 a = Vertices[triangle.x], b = Vertices[triangle.y], c = Vertices[triangle.z], d = Displacements[g];
+                if (UseDistances)
+                    d = DistanceOffset(a, b, c, d.x);
+                float x = w.x * a.x + w.y * b.x + w.z * c.x + d.x;
+                float y = w.x * a.y + w.y * b.y + w.z * c.y + d.y;
+                float z = w.x * a.z + w.y * b.z + w.z * c.z + d.z;
+                Destination[g] = new Vector3(
+                    ToRoot.m00 * x + ToRoot.m01 * y + ToRoot.m02 * z + ToRoot.m03,
+                    ToRoot.m10 * x + ToRoot.m11 * y + ToRoot.m12 * z + ToRoot.m13,
+                    ToRoot.m20 * x + ToRoot.m21 * y + ToRoot.m22 * z + ToRoot.m23);
+            }
+        }
 
         public void Initialize(GaussianModel model, BakedMesh bakedMesh, uint[] sourceIndices)
         {
-            if (triangleVertices != null)
+            if (triangleVertices.IsCreated)
                 throw new InvalidOperationException("The stitching updater is already initialized.");
             if (model == null || !model.isStitched)
                 throw new ArgumentException("A stitched Gaussian model is required.", nameof(model));
@@ -36,15 +69,17 @@ namespace Interdigital.Arf
 
             uint[] faceIds = model.faces.GetValues<uint>();
             float[] bary = model.baryCenters.GetValues<float>();
-            bool useDistances = !ReferenceEquals(model.distances, null);
-            float[] offsets = useDistances ? model.distances.GetValues<float>() : model.displacements.GetValues<float>();
+            useDistances = !ReferenceEquals(model.distances, null);
+            float[] offsets = (useDistances ? model.distances : model.displacements).GetValues<float>();
             int count = checked((int)model.count);
             if (faceIds.Length != count || bary.Length != 3 * count || offsets.Length != (useDistances ? count : 3 * count))
                 throw new ArgumentException("Stitching data does not match the splat count.", nameof(model));
 
-            var indices = new Vector3Int[count];
-            var normalizedWeights = new Vector3[count];
-            var unityOffsets = useDistances ? null : new Vector3[count];
+            var indices = new NativeArray<Vector3Int>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            var normalizedWeights = new NativeArray<Vector3>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            var unityOffsets = new NativeArray<Vector3>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            try
+            {
             uint vertexCount = checked((uint)source.sharedMesh.vertexCount);
             uint faceCount = checked((uint)(sourceIndices.Length / 3));
             for (int g = 0; g < count; g++)
@@ -73,25 +108,32 @@ namespace Interdigital.Arf
                 {
                     if (!IsFinite(offsets[g]))
                         throw new ArgumentException($"Gaussian {g} has an invalid distance.", nameof(model));
+                    // Store the scalar in x. The face normal depends on the current baked vertices.
+                    unityOffsets[g] = new Vector3(offsets[g], 0f, 0f);
+                    continue;
                 }
-                else
-                {
-                    if (!IsFinite(offsets[k]) || !IsFinite(offsets[k + 1]) || !IsFinite(offsets[k + 2]))
-                        throw new ArgumentException($"Gaussian {g} has an invalid displacement.", nameof(model));
-                    // glTF positions and displacements are converted from LUF to Unity RUF.
-                    unityOffsets[g] = new Vector3(-offsets[k], offsets[k + 1], offsets[k + 2]);
-                }
+                if (!IsFinite(offsets[k]) || !IsFinite(offsets[k + 1]) || !IsFinite(offsets[k + 2]))
+                    throw new ArgumentException($"Gaussian {g} has an invalid displacement.", nameof(model));
+                // glTF positions and displacements are converted from LUF to Unity RUF.
+                unityOffsets[g] = new Vector3(-offsets[k], offsets[k + 1], offsets[k + 2]);
+            }
+            }
+            catch
+            {
+                indices.Dispose();
+                normalizedWeights.Dispose();
+                unityOffsets.Dispose();
+                throw;
             }
 
             triangleVertices = indices;
             weights = normalizedWeights;
             displacements = unityOffsets;
-            distances = useDistances ? offsets : null;
         }
 
         public void WritePositions(BakedMesh baked, Vector3[] destination, int offset, Matrix4x4 toRoot)
         {
-            if (triangleVertices == null)
+            if (!triangleVertices.IsCreated)
                 throw new InvalidOperationException("The stitching updater has not been initialized.");
             if (baked == null || !baked.HasSnapshot)
                 throw new InvalidOperationException("The source mesh has not been baked.");
@@ -106,18 +148,45 @@ namespace Interdigital.Arf
                 Vector3 local = w.x * vertices[triangle.x] +
                                 w.y * vertices[triangle.y] +
                                 w.z * vertices[triangle.z];
-                if (distances != null)
-                {
-                    // Reverse the source winding to match the reflected Unity mesh triangles.
-                    // Recompute from the baked vertices so the offset follows deformation.
-                    Vector3 normal = Vector3.Cross(vertices[triangle.z] - vertices[triangle.x],
-                        vertices[triangle.y] - vertices[triangle.x]).normalized;
-                    local += normal * distances[g];
-                }
-                else
-                    local += displacements[g];
+                Vector3 displacement = displacements[g];
+                local += useDistances
+                    ? DistanceOffset(vertices[triangle.x], vertices[triangle.y], vertices[triangle.z], displacement.x)
+                    : displacement;
                 destination[offset + g] = toRoot.MultiplyPoint3x4(local);
             }
+        }
+
+        /// <summary>Same computation as <see cref="WritePositions"/>, as a parallel Burst job.</summary>
+        public JobHandle ScheduleWritePositions(NativeArray<Vector3> vertices, NativeArray<Vector3> destination, int offset,
+            Matrix4x4 toRoot, JobHandle dependsOn = default)
+        {
+            if (!triangleVertices.IsCreated)
+                throw new InvalidOperationException("The stitching updater has not been initialized.");
+            if (offset < 0 || destination.Length - offset < Count)
+                throw new ArgumentException("The destination has insufficient space.", nameof(destination));
+            return new WritePositionsJob
+            {
+                Triangles = triangleVertices,
+                Weights = weights,
+                Displacements = displacements,
+                UseDistances = useDistances,
+                Vertices = vertices,
+                Destination = destination.GetSubArray(offset, Count),
+                ToRoot = toRoot
+            }.Schedule(Count, JobBatchSize, dependsOn);
+        }
+
+        private void OnDestroy()
+        {
+            if (triangleVertices.IsCreated) triangleVertices.Dispose();
+            if (weights.IsCreated) weights.Dispose();
+            if (displacements.IsCreated) displacements.Dispose();
+        }
+
+        private static Vector3 DistanceOffset(Vector3 a, Vector3 b, Vector3 c, float distance)
+        {
+            // Reverse the source winding to match the reflected Unity mesh triangles.
+            return Vector3.Cross(c - a, b - a).normalized * distance;
         }
 
         private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

@@ -17,6 +17,7 @@ public class ArfAvatar : MonoBehaviour
     public double age;
     public string gender;
     private bool transposeTransforms = true;
+    private readonly Dictionary<long, int[]> boneIndicesBySkeleton = new Dictionary<long, int[]>();
 
     public Dictionary<string, AnimationFramework> faceAnimations = new Dictionary<string, AnimationFramework>();
     public Dictionary<string, AnimationMapper> faceMappers = new Dictionary<string, AnimationMapper>();
@@ -104,6 +105,26 @@ public class ArfAvatar : MonoBehaviour
         }
 
         animationComponents = new AnimationComponents(arf);
+        boneIndicesBySkeleton.Clear();
+        if (arf.components.HasSkeletons())
+        {
+            foreach (var skeleton in arf.components.skeletons)
+            {
+                var joints = skeleton.joints;
+                var boneIndexByJointId = new Dictionary<long, int>();
+                long nextImplicitId = 1;
+                for (int boneIndex = 0; boneIndex < joints.Count; boneIndex++)
+                {
+                    var joint = joints[boneIndex];
+                    long jointId = joint.HasId() ? joint.id : nextImplicitId++;
+                    boneIndexByJointId[jointId] = boneIndex;
+                }
+
+                // Native matrices follow joint IDs; Unity's bone array follows the skin's joint list.
+                boneIndicesBySkeleton[skeleton.id] = animationComponents.GetJointIds(skeleton.id)
+                    .Select(jointId => boneIndexByJointId[jointId]).ToArray();
+            }
+        }
     }
 
     public void UpdateGameObjects(bool convertAxis = true)
@@ -130,6 +151,8 @@ public class ArfAvatar : MonoBehaviour
                     long skeleton = component.skeleton;        
                     long jointCount = animationComponents.GetJointCount(skeleton);
                     float[] transforms = animationComponents.GetJointTransforms(skeleton);
+                    Transform[] bones = renderer.bones;
+                    boneIndicesBySkeleton.TryGetValue(skeleton, out int[] boneIndices);
 
                     //Debug.Log($"skeleton = {skeleton}, {jointCount}");
                     //Debug.Log(string.Join(", ", transforms));
@@ -140,7 +163,8 @@ public class ArfAvatar : MonoBehaviour
                         if (transposeTransforms) {
                             mat = mat.transpose;
                         }
-                        UnityConvert.SetLocalTransform(renderer.bones[i], mat);
+                        int boneIndex = boneIndices == null ? i : boneIndices[i];
+                        UnityConvert.SetLocalTransform(bones[boneIndex], mat);
                     }
                 }
             }
