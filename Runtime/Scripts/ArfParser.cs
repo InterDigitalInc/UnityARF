@@ -366,14 +366,9 @@ public class ArfParser
         UnityEngine.Mesh unityMesh = renderer.sharedMesh;
         Vector3[] baseVertices = unityMesh.vertices;
         //Debug.Log($"Add blendshapes to mesh...");
-        var blendshapes = new SortedDictionary<long, ShapeKey>();
-        foreach(var shape in blendshapeSet.shapes) {
-            blendshapes.Add(shape.id, shape);
-        }
         int blendshapeIndex = 0;
-        foreach(var ite in blendshapes) 
+        foreach(var blendshape in blendshapeSet.shapes) 
         {
-            var blendshape = ite.Value;
             //Debug.Log($"Add blendshape {blendshape.id}:{blendshape.name}...");
             var shape = blendshape.shape;
             Gltf gltf = shape.GetGltf();
