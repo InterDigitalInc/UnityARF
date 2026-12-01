@@ -75,6 +75,10 @@ Creation Commons Attribution-NonCommercial 4.0 International
   - IJG or BSD-3 Licence, https://github.com/libjpeg-turbo/libjpeg-turbo/blob/main/LICENSE.md
   - https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.1/libjpeg-turbo-3.1.1.tar.gz
 
+- onnxruntime 1.30.1:
+  - MIT License, https://github.com/microsoft/onnxruntime/LICENSE
+  - https://github.com/microsoft/onnxruntime
+
 - unity.webp 0.3.22:
   - MIT Licence, https://github.com/netpyoung/unity.webp/blob/master/unity_project/Assets/unity.webp/LICENSE.md
   - https://github.com/netpyoung/unity.webp.git?path=unity_project/Assets/unity.webp#0.3.22
