@@ -354,7 +354,9 @@ public class ArfParser
             cache.baseName = $"data{geometry.GetPropertyId():D4}:";
         }
         GltfParser gltfParser = new GltfParser(gltf, cache);
-        gltfParser.SetMesh(renderer, gltfParser.GetFirstMesh(), options);
+        Interdigital.Gltf2.Mesh gltfMesh = gltfParser.GetFirstMesh(out Matrix4x4 meshTransform);
+        // Bake the scene placement into the vertices so the ARF skeleton can use its shared bind poses.
+        gltfParser.SetMesh(renderer, gltfMesh, options, meshTransform);
         if (cache != null) { 
             cache.baseName = "";
         }
@@ -364,6 +366,10 @@ public class ArfParser
     public void SetMeshBlendshapeSet(SkinnedMeshRenderer renderer, Interdigital.Arf.BlendshapeSet blendshapeSet)
     {
         UnityEngine.Mesh unityMesh = renderer.sharedMesh;
+        if (unityMesh is null) {
+            Debug.LogWarning("Renderer has no mesh");
+            return;
+        }
         Vector3[] baseVertices = unityMesh.vertices;
         //Debug.Log($"Add blendshapes to mesh...");
         int blendshapeIndex = 0;
@@ -373,18 +379,18 @@ public class ArfParser
             var shape = blendshape.shape;
             Gltf gltf = shape.GetGltf();
             GltfParser gltfParser = new GltfParser(gltf);
-            Interdigital.Gltf2.Mesh mesh = gltfParser.GetFirstMesh();
+            Interdigital.Gltf2.Mesh mesh = gltfParser.GetFirstMesh(out Matrix4x4 shapeTransform);
             Primitive primitive = mesh.primitives[0];
             DataTree vertices = primitive.GetAttribute("POSITION").GetTensor();
             float[] shapeValues = vertices.GetValues<float>();
 
             Vector3[] deltaVertices = new Vector3[unityMesh.vertexCount];
             for (long vertexIndex = 0; vertexIndex < unityMesh.vertexCount; vertexIndex++) {
-                deltaVertices[vertexIndex] = new Vector3(
+                deltaVertices[vertexIndex] = shapeTransform.MultiplyPoint3x4(new Vector3(
                     -shapeValues[3*vertexIndex + 0],
                     shapeValues[3*vertexIndex + 1],
                     shapeValues[3*vertexIndex + 2]
-                ) - baseVertices[vertexIndex];
+                )) - baseVertices[vertexIndex];
             }
             unityMesh.AddBlendShapeFrame(blendshape.name, 1.0f, deltaVertices, null, null);
             blendshapeIndex ++;

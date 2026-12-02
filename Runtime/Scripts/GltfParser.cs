@@ -38,13 +38,20 @@ public class GltfParser
 
     public Interdigital.Gltf2.Mesh GetFirstMesh(Node node)
     {
+        return GetFirstMesh(node, Matrix4x4.identity, out _);
+    }
+
+    private Interdigital.Gltf2.Mesh GetFirstMesh(Node node, Matrix4x4 parentTransform, out Matrix4x4 meshTransform)
+    {
+        meshTransform = parentTransform * GetNodeTransform(node);
         if (node.HasMesh()) {
             return node.mesh;
         }
         if (node.HasChildren()) {
             foreach (Node child in node.children) {
-                Interdigital.Gltf2.Mesh mesh = GetFirstMesh(child);
+                Interdigital.Gltf2.Mesh mesh = GetFirstMesh(child, meshTransform, out Matrix4x4 childTransform);
                 if (mesh != null) {
+                    meshTransform = childTransform;
                     return mesh;
                 }
             }
@@ -54,13 +61,19 @@ public class GltfParser
 
     public Interdigital.Gltf2.Mesh GetFirstMesh()
     {
+        return GetFirstMesh(out _);
+    }
+
+    internal Interdigital.Gltf2.Mesh GetFirstMesh(out Matrix4x4 meshTransform)
+    {
+        meshTransform = Matrix4x4.identity;
         Scene scene = gltf.scene;
         if (!scene.HasNodes()) {
             return null;
         }
 
         foreach (Node node in scene.nodes) {
-            Interdigital.Gltf2.Mesh mesh = GetFirstMesh(node);
+            Interdigital.Gltf2.Mesh mesh = GetFirstMesh(node, Matrix4x4.identity, out meshTransform);
             if (mesh != null) {
                 return mesh;
             }
@@ -68,7 +81,23 @@ public class GltfParser
         return null;
     }
 
+    private static Matrix4x4 GetNodeTransform(Node node)
+    {
+        if (node.HasMatrix())
+            return UnityConvert.ToMatrix4x4(node.matrix);
+
+        return Matrix4x4.TRS(
+            node.HasTranslation() ? UnityConvert.ToTranslation(node.translation) : Vector3.zero,
+            node.HasRotation() ? UnityConvert.ToRotation(node.rotation) : Quaternion.identity,
+            node.HasScale() ? UnityConvert.ToScale(node.scale) : Vector3.one);
+    }
+
     public void SetMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, ArfParserOptions options)
+    {
+        SetMesh(renderer, mesh, options, Matrix4x4.identity);
+    }
+
+    internal void SetMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, ArfParserOptions options, Matrix4x4 meshTransform)
     {
         if (mesh.primitives.Count == 0) {
             Debug.LogWarning("No primitive in mesh");
@@ -80,7 +109,7 @@ public class GltfParser
             {
                 Primitive primitive = mesh.primitives[0];
                 if (primitive.mode == PrimitiveMode.TRIANGLES) {
-                    SetTriangleMesh(renderer, mesh, 0, options);
+                    SetTriangleMesh(renderer, mesh, 0, options, meshTransform);
                 }
                 else if (primitive.mode == PrimitiveMode.POINTS) {
                     SetGaussianSplattingMesh(renderer, mesh, 0, options);
@@ -108,7 +137,7 @@ public class GltfParser
             foreach(Primitive primitive in mesh.primitives)
             {
                 if (primitive.mode == PrimitiveMode.TRIANGLES) {
-                    SetTriangleMesh(renderer, mesh, primitive.GetPropertyIndex(), options);
+                    SetTriangleMesh(renderer, mesh, primitive.GetPropertyIndex(), options, meshTransform);
                     break;
                 }
             }
@@ -116,6 +145,12 @@ public class GltfParser
     }
 
     public uint[] SetTriangleMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex, ArfParserOptions options)
+    {
+        return SetTriangleMesh(renderer, mesh, primitiveIndex, options, Matrix4x4.identity);
+    }
+
+    private uint[] SetTriangleMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex,
+        ArfParserOptions options, Matrix4x4 meshTransform)
     {
         // Parse primitive
         Primitive primitive = mesh.primitives[primitiveIndex];
@@ -135,11 +170,11 @@ public class GltfParser
         float[] vertexValues = vertices.GetValues<float>();
         Vector3[] unityVertices = new Vector3[vertexCount];
         for (long vertexIndex = 0; vertexIndex < vertexCount; vertexIndex++) {
-            unityVertices[vertexIndex] = new Vector3(
+            unityVertices[vertexIndex] = meshTransform.MultiplyPoint3x4(new Vector3(
                 -vertexValues[3*vertexIndex + 0],
                 vertexValues[3*vertexIndex + 1],
                 vertexValues[3*vertexIndex + 2]
-            );
+            ));
         }
         unityMesh.vertices = unityVertices;
 
@@ -148,10 +183,12 @@ public class GltfParser
         long indexCount = indices.GetTensorSize(0);
         uint[] indexValues = indices.GetValues<uint>();
         int[] unityTriangles = new int[indexCount];
+        bool reverseWinding = meshTransform.determinant >= 0f;
         for (long i = 0; i < indexCount / 3; i++) {
-            unityTriangles[3 * i + 0] = (int)indexValues[3 * i + 2];
-            unityTriangles[3 * i + 1] = (int)indexValues[3 * i + 1];
-            unityTriangles[3 * i + 2] = (int)indexValues[3 * i + 0];
+            long first = 3 * i;
+            unityTriangles[first] = (int)indexValues[first + (reverseWinding ? 2 : 0)];
+            unityTriangles[first + 1] = (int)indexValues[first + 1];
+            unityTriangles[first + 2] = (int)indexValues[first + (reverseWinding ? 0 : 2)];
         }
         unityMesh.triangles = unityTriangles;
         unityMesh.RecalculateNormals();
@@ -341,15 +378,15 @@ public class GltfParser
             bool dcFromColor0 = shEncoding.dcFromColor0;
 
             var stitching = MPEG_gaussian_splatting_transport.stitching;
-            bool useDistances = stitching.HasDistances();
-            if (!useDistances && !stitching.HasDisplacement())
-                throw new SystemException("Gaussian stitching requires distances or displacement.");
-            model.SetStitching(
-                stitching.faces.GetTensor(), 
-                stitching.weights.GetTensor(), 
-                useDistances ? null : stitching.displacement.GetTensor(),
-                useDistances ? stitching.distances.GetTensor() : null
-            );
+            if (stitching.HasDisplacement()) {
+                model.SetStitching(stitching.faces.GetTensor(), stitching.weights.GetTensor(), stitching.displacement.GetTensor(), null);
+            }
+            else if (stitching.HasDistances()) {
+                model.SetStitching(stitching.faces.GetTensor(), stitching.weights.GetTensor(), null, stitching.distances.GetTensor());
+            }
+            else {
+                model.SetStitching(stitching.faces.GetTensor(), stitching.weights.GetTensor(), null, null);
+            }
             uint[] indexValues = SetTriangleMesh(renderer, stitching.mesh, stitching.primitive, options);
 
             var bakedMesh = renderer.gameObject.AddComponent<BakedMesh>();
