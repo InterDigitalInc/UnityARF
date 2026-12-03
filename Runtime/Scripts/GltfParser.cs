@@ -8,6 +8,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.XR;
 
 namespace Interdigital {
 namespace Gltf2 {
@@ -22,9 +23,18 @@ public class GltfParser
     Gltf gltf;
     AssetCache cache;
 
+    class MeshProperty
+    {
+        public uint[]   indices;
+    }
+    Dictionary<(long,long), MeshProperty> meshProperties;
+    UnityEngine.Mesh unityMesh;
+    UnityEngine.Material unityMaterial;
+
     public GltfParser(Gltf gltf, AssetCache cache = null) { 
         this.gltf = gltf; 
         this.cache = cache;
+        meshProperties = new Dictionary<(long,long), MeshProperty>();
     }
 
     public void Dispose()
@@ -92,73 +102,69 @@ public class GltfParser
             node.HasScale() ? UnityConvert.ToScale(node.scale) : Vector3.one);
     }
 
-    public void SetMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, ArfParserOptions options)
+    public void SetRenderer(SkinnedMeshRenderer renderer, ArfParserOptions options)
     {
-        SetMesh(renderer, mesh, options, Matrix4x4.identity);
-    }
-
-    internal void SetMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, ArfParserOptions options, Matrix4x4 meshTransform)
-    {
-        if (mesh.primitives.Count == 0) {
-            Debug.LogWarning("No primitive in mesh");
+        Scene scene = gltf.scene;
+        if (!scene.HasNodes()) {
             return;
         }
-        if (options.loadGaussianSplatting)
+        foreach (Node node in scene.nodes) {
+            SetNode(renderer, node, Matrix4x4.identity, options);
+        }
+    }
+
+    public void SetNode(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Node node, Matrix4x4 parentTransform, ArfParserOptions options)
+    {
+        Matrix4x4 meshTransform = parentTransform * GetNodeTransform(node);
+        if (node.HasMesh()) {
+            SetMesh(renderer, node.mesh, meshTransform, options);
+        }
+        if (node.HasChildren()) 
         {
-            if (mesh.primitives.Count == 1) 
-            {
-                Primitive primitive = mesh.primitives[0];
-                if (primitive.mode == PrimitiveMode.TRIANGLES) {
-                    SetTriangleMesh(renderer, mesh, 0, options, meshTransform);
-                }
-                else if (primitive.mode == PrimitiveMode.POINTS) {
-                    SetGaussianSplattingMesh(renderer, mesh, 0, options);
-                }
-                else {
-                    Debug.LogWarning("Only TRIANGLES or POINTS primitives are supported");
-                }
+            foreach (Node child in node.children) {
+                SetNode(renderer, child, meshTransform, options);
             }
-            else if (mesh.primitives.Count == 2) 
-            {
-                Primitive primitive = mesh.primitives[1];
-                if (primitive.mode == PrimitiveMode.POINTS) {
-                    SetGaussianSplattingMesh(renderer, mesh, 1, options);
-                }
-                else {
-                    Debug.LogWarning("Expect second primitive to be POINTS");
-                }
+        }
+    }
+
+    public void SetMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, ArfParserOptions options)
+    {
+        SetMesh(renderer, mesh, Matrix4x4.identity, options);
+    }
+
+    internal void SetMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, Matrix4x4 meshTransform, ArfParserOptions options)
+    {
+        foreach(Primitive primitive in mesh.primitives)
+        {
+            if (primitive.mode == PrimitiveMode.TRIANGLES) {
+                SetTriangleMesh(renderer, mesh, primitive.GetPropertyIndex(), meshTransform, options);
+            }
+            else if (primitive.mode == PrimitiveMode.POINTS) {
+                SetPointsMesh(renderer, mesh, primitive.GetPropertyIndex(), meshTransform, options);
             }
             else {
-                Debug.LogWarning("Unsupported number of primitives");
-            }
-        }
-        else
-        {
-            foreach(Primitive primitive in mesh.primitives)
-            {
-                if (primitive.mode == PrimitiveMode.TRIANGLES) {
-                    SetTriangleMesh(renderer, mesh, primitive.GetPropertyIndex(), options, meshTransform);
-                    break;
-                }
+                Debug.LogWarning("Only TRIANGLES or POINTS primitives are supported");
             }
         }
     }
 
-    public uint[] SetTriangleMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex, ArfParserOptions options)
+    private void SetTriangleMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex, Matrix4x4 meshTransform, ArfParserOptions options)
     {
-        return SetTriangleMesh(renderer, mesh, primitiveIndex, options, Matrix4x4.identity);
-    }
-
-    private uint[] SetTriangleMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex,
-        ArfParserOptions options, Matrix4x4 meshTransform)
-    {
-        // Parse primitive
+        if (meshProperties.ContainsKey((mesh.GetPropertyIndex(), primitiveIndex))) {
+            return;
+        }
+        var meshProperty = new MeshProperty();
+        meshProperties.Add((mesh.GetPropertyIndex(), primitiveIndex), meshProperty);
         Primitive primitive = mesh.primitives[primitiveIndex];
         if (primitive.mode != PrimitiveMode.TRIANGLES) {
-            Debug.LogWarning("Only TRIANGLES primitives are supported");
-            return null;
+            Debug.LogWarning("Expect a TRIANGLES primitives");
+            return;
         }
-        UnityEngine.Mesh unityMesh = new UnityEngine.Mesh();
+        if (unityMesh != null) {    
+            Debug.LogWarning("Multiple meshes or primitives is not supported");
+            return;
+        }
+        unityMesh = new UnityEngine.Mesh();
         if (cache != null) {
             cache.AddMesh($"{mesh.GetPropertyIndex():D4}", unityMesh);
         }
@@ -182,6 +188,7 @@ public class GltfParser
         DataTree indices = primitive.indices.GetTensor();
         long indexCount = indices.GetTensorSize(0);
         uint[] indexValues = indices.GetValues<uint>();
+        meshProperty.indices = indexValues;
         int[] unityTriangles = new int[indexCount];
         bool reverseWinding = meshTransform.determinant >= 0f;
         for (long i = 0; i < indexCount / 3; i++) {
@@ -197,7 +204,7 @@ public class GltfParser
         if (shader == null) {
             throw new Exception("Shader was not found");
         }
-        UnityEngine.Material unityMaterial = new UnityEngine.Material(shader);
+        unityMaterial = new UnityEngine.Material(shader);
 
         // Texture
         bool foundTexture = false;
@@ -269,33 +276,55 @@ public class GltfParser
         }
 
         renderer.sharedMesh = unityMesh;
-
-        return indexValues;
     }
 
-    public void SetGaussianSplattingMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex, ArfParserOptions options)
+    private void SetPointsMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex, Matrix4x4 meshTransform, ArfParserOptions options)
     {
+        long meshIndex = mesh.GetPropertyIndex();
+        if (meshProperties.ContainsKey((meshIndex, primitiveIndex))) {
+            return;
+        }
+        var meshProperty = new MeshProperty();
+        meshProperties.Add((meshIndex, primitiveIndex), meshProperty);
+        Primitive primitive = mesh.primitives[primitiveIndex];
+        if (primitive.mode != PrimitiveMode.POINTS) {
+            Debug.LogWarning($"mesh {meshIndex} primitive {primitiveIndex}: Expect a POINTS primitives");
+            return;
+        }
+        if (primitive.HasExtensions() && primitive.extensions.Has("KHR_gaussian_splatting")) {
+            SetGaussianSplattingMesh(renderer, mesh, primitiveIndex, meshTransform, options);
+            return;
+        }
+        Debug.LogWarning($"mesh {meshIndex} primitive {primitiveIndex}: POINTS primitives are not supported");
+    }
 
+    public void SetGaussianSplattingMesh(SkinnedMeshRenderer renderer, Interdigital.Gltf2.Mesh mesh, long primitiveIndex, Matrix4x4 meshTransform, ArfParserOptions options)
+    {
+        if (!options.loadGaussianSplatting) {
+            return;
+        }
+
+        long meshIndex = mesh.GetPropertyIndex();
         var type = Type.GetType("Interdigital.Arf.MergedGaussianRenderer, UnityARF.UnitySplats");
         if (type == null) {
-            Debug.LogWarning("Gaussian Splatting content is ignored because UnitySplats is not installed");
+            Debug.LogWarning($"mesh {meshIndex} primitive {primitiveIndex}: Gaussian Splatting content is ignored because UnitySplats is not installed");
             return;
         }
 
         Primitive primitive = mesh.primitives[primitiveIndex];
         if (primitive.mode != PrimitiveMode.POINTS) {
-            Debug.LogWarning("Only POINTS primitives are supported for Gaussians Splatting");
+            Debug.LogWarning($"mesh {meshIndex} primitive {primitiveIndex}: Only POINTS primitives are supported for Gaussians Splatting");
             return;
         }
         if (!primitive.HasExtensions() || !primitive.extensions.Has("KHR_gaussian_splatting"))
         {
-            Debug.LogWarning("If a mesh has two primitives, the second one shall be gaussian splatting");
+            Debug.LogWarning($"mesh {meshIndex} primitive {primitiveIndex}: Expect a KHR_gaussian_splatting extension");
             return;
         }
         var KHR_gaussian_splatting = primitive.extensions.KHR_gaussian_splatting;
         string kernel = KHR_gaussian_splatting.kernel;
         if (kernel != "ellipse") {
-            Debug.LogWarning($"Unsupported Gaussian Splatting kernel {kernel}");
+            Debug.LogWarning($"mesh {meshIndex} primitive {primitiveIndex}: Unsupported Gaussian Splatting kernel {kernel}");
             return;
         }
 
@@ -320,14 +349,14 @@ public class GltfParser
         {
             gsPositions = primitive.GetAttribute("POSITION").GetTensor();
             gaussianCount = gsPositions.GetTensorSize(0);
-            Debug.Log($"Found {gaussianCount} Gaussians");
+            Debug.Log($"mesh {meshIndex} primitive {primitiveIndex}: Found {gaussianCount} Gaussians");
             gsRotations = primitive.GetAttribute("KHR_gaussian_splatting:ROTATION").GetTensor();
             gsScales = primitive.GetAttribute("KHR_gaussian_splatting:SCALE").GetTensor();
             if (scaleEncoding == "log")
             {
                 if (gsScales.GetScalarType() != ScalarType.Float || gsScales.GetTensorDim() != 2 ||
                     gsScales.GetTensorSize(0) != gaussianCount || gsScales.GetTensorSize(1) != 3)
-                    throw new ArgumentException("Gaussian scales must be a float tensor with shape [gaussianCount, 3].");
+                    throw new ArgumentException($"mesh {meshIndex} primitive {primitiveIndex}: Gaussian scales must be a float tensor with shape [gaussianCount, 3].");
 
                 float[] logScales = gsScales.GetValues<float>();
                 var linearScales = new float[checked((int)gaussianCount), 3];
@@ -387,7 +416,13 @@ public class GltfParser
             else {
                 model.SetStitching(stitching.faces.GetTensor(), stitching.weights.GetTensor(), null, null);
             }
-            uint[] indexValues = SetTriangleMesh(renderer, stitching.mesh, stitching.primitive, options);
+            
+            long stitchingMeshIndex = stitching.mesh.GetPropertyIndex();
+            long stitchingPrimitiveIndex = stitching.primitive;
+            if (!meshProperties.ContainsKey((stitchingMeshIndex, stitchingPrimitiveIndex))) {
+                SetTriangleMesh(renderer, stitching.mesh, stitchingPrimitiveIndex, meshTransform, options);
+            }
+            uint[] indexValues = meshProperties[(stitchingMeshIndex, stitchingPrimitiveIndex)].indices;
 
             var bakedMesh = renderer.gameObject.AddComponent<BakedMesh>();
             var updater = renderer.gameObject.AddComponent<GaussianStitchingUpdater>();

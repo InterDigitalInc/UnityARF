@@ -354,9 +354,7 @@ public class ArfParser
             cache.baseName = $"data{geometry.GetPropertyId():D4}:";
         }
         GltfParser gltfParser = new GltfParser(gltf, cache);
-        Interdigital.Gltf2.Mesh gltfMesh = gltfParser.GetFirstMesh(out Matrix4x4 meshTransform);
-        // Bake the scene placement into the vertices so the ARF skeleton can use its shared bind poses.
-        gltfParser.SetMesh(renderer, gltfMesh, options, meshTransform);
+        gltfParser.SetRenderer(renderer, options);
         if (cache != null) { 
             cache.baseName = "";
         }
