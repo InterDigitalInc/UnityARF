@@ -364,10 +364,10 @@ public class GltfParser
                     for (int axis = 0; axis < 3; axis++)
                         linearScales[gaussian, axis] = Mathf.Exp(logScales[3 * gaussian + axis]);
 
-                DataTree encodedScales = gsScales;
-                gsScales = DataTree.CreateTensor(linearScales);
-                encodedScales.Dispose();
+                ReplaceTensor(ref gsScales, linearScales);
             }
+            if (!meshTransform.Equals(Matrix4x4.identity))
+                TransformGaussianGeometry(meshTransform, gaussianCount, ref gsPositions, ref gsRotations, ref gsScales);
             gsOpacities = primitive.GetAttribute("KHR_gaussian_splatting:OPACITY").GetTensor();
             gsShs = LoadGaussianSphericalHarmonics(primitive, gaussianCount);
 
@@ -407,15 +407,7 @@ public class GltfParser
             bool dcFromColor0 = shEncoding.dcFromColor0;
 
             var stitching = MPEG_gaussian_splatting_transport.stitching;
-            if (stitching.HasDisplacement()) {
-                model.SetStitching(stitching.faces.GetTensor(), stitching.weights.GetTensor(), stitching.displacement.GetTensor(), null);
-            }
-            else if (stitching.HasDistances()) {
-                model.SetStitching(stitching.faces.GetTensor(), stitching.weights.GetTensor(), null, stitching.distances.GetTensor());
-            }
-            else {
-                model.SetStitching(stitching.faces.GetTensor(), stitching.weights.GetTensor(), null, null);
-            }
+            SetGaussianStitching(model, stitching, meshTransform);
             
             long stitchingMeshIndex = stitching.mesh.GetPropertyIndex();
             long stitchingPrimitiveIndex = stitching.primitive;
@@ -428,6 +420,146 @@ public class GltfParser
             var updater = renderer.gameObject.AddComponent<GaussianStitchingUpdater>();
             updater.Initialize(model, bakedMesh, indexValues);
         }
+    }
+
+    private static void SetGaussianStitching(GaussianModel model, GaussianSplattingStitching stitching, Matrix4x4 meshTransform)
+    {
+        bool hasDisplacements = stitching.HasDisplacement();
+        bool useDistances = !hasDisplacements && stitching.HasDistances();
+
+        DataTree faces = null;
+        DataTree weights = null;
+        DataTree offsets = null;
+        try
+        {
+            faces = stitching.faces.GetTensor();
+            weights = stitching.weights.GetTensor();
+            if (hasDisplacements)
+                offsets = stitching.displacement.GetTensor();
+            else if (useDistances)
+                offsets = stitching.distances.GetTensor();
+            if (!ReferenceEquals(offsets, null) && !meshTransform.Equals(Matrix4x4.identity))
+            {
+                DataTree original = offsets;
+                offsets = TransformStitchingOffsets(original, meshTransform, model.count, useDistances);
+                original.Dispose();
+            }
+            model.SetStitching(faces, weights, useDistances ? null : offsets, useDistances ? offsets : null);
+            faces = weights = offsets = null; // The model owns the tensors now.
+        }
+        finally
+        {
+            faces?.Dispose();
+            weights?.Dispose();
+            offsets?.Dispose();
+        }
+    }
+
+    private static DataTree TransformStitchingOffsets(DataTree offsets, Matrix4x4 meshTransform, long gaussianCount,
+        bool useDistances)
+    {
+        if (useDistances)
+        {
+            GaussianModel.ValidateTensor(offsets, nameof(offsets), gaussianCount);
+            float[] distances = offsets.GetValues<float>();
+            // Reflection reverses the baked face normal. Reverse the signed distances as well.
+            float scale = ((Vector3)meshTransform.GetColumn(0)).magnitude *
+                          (meshTransform.determinant < 0f ? -1f : 1f);
+            for (int i = 0; i < distances.Length; i++)
+                distances[i] *= scale;
+            return DataTree.CreateTensor(distances);
+        }
+
+        GaussianModel.ValidateTensor(offsets, nameof(offsets), gaussianCount, 3);
+        Matrix4x4 transform = ToGltfAxes(meshTransform);
+        float[] source = offsets.GetValues<float>();
+        var displacements = new float[checked((int)gaussianCount), 3];
+        for (int i = 0; i < displacements.GetLength(0); i++)
+        {
+            int xyz = 3 * i;
+            Vector3 offset = transform.MultiplyVector(new Vector3(source[xyz], source[xyz + 1], source[xyz + 2]));
+            displacements[i, 0] = offset.x;
+            displacements[i, 1] = offset.y;
+            displacements[i, 2] = offset.z;
+        }
+        return DataTree.CreateTensor(displacements);
+    }
+
+    private static Matrix4x4 ToGltfAxes(Matrix4x4 unityTransform)
+    {
+        Matrix4x4 reflectX = Matrix4x4.Scale(new Vector3(-1f, 1f, 1f));
+        return reflectX * unityTransform * reflectX;
+    }
+
+    private static void TransformGaussianGeometry(Matrix4x4 meshTransform, long gaussianCount,
+        ref DataTree positions, ref DataTree rotations, ref DataTree scales)
+    {
+        GaussianModel.ValidateTensor(positions, nameof(positions), gaussianCount, 3);
+        GaussianModel.ValidateTensor(rotations, nameof(rotations), gaussianCount, 4);
+        GaussianModel.ValidateTensor(scales, nameof(scales), gaussianCount, 3);
+
+        // The node transform has already been converted to Unity axes. Keep the output tensors in glTF axes.
+        Matrix4x4 transform = ToGltfAxes(meshTransform);
+        Vector3 x = transform.GetColumn(0);
+        Vector3 y = transform.GetColumn(1);
+        Vector3 z = transform.GetColumn(2);
+        float scaleSquared = x.sqrMagnitude;
+        float tolerance = 1e-4f * scaleSquared;
+        if (!(scaleSquared > 0f) ||
+            Mathf.Abs(y.sqrMagnitude - scaleSquared) > tolerance ||
+            Mathf.Abs(z.sqrMagnitude - scaleSquared) > tolerance ||
+            Mathf.Abs(Vector3.Dot(x, y)) > tolerance ||
+            Mathf.Abs(Vector3.Dot(x, z)) > tolerance ||
+            Mathf.Abs(Vector3.Dot(y, z)) > tolerance)
+            throw new NotSupportedException("Gaussian splat node transforms require orthogonal axes and uniform scale.");
+
+        float nodeScale = Mathf.Sqrt(scaleSquared);
+        bool transformAxes = !x.Equals(Vector3.right) || !y.Equals(Vector3.up) || !z.Equals(Vector3.forward);
+        float[] sourcePositions = positions.GetValues<float>();
+        float[] sourceRotations = rotations.GetValues<float>();
+        float[] sourceScales = scales.GetValues<float>();
+        int count = checked((int)gaussianCount);
+        var transformedPositions = new float[count, 3];
+        var transformedRotations = new float[count, 4];
+        var transformedScales = new float[count, 3];
+        for (int i = 0; i < count; i++)
+        {
+            int xyz = 3 * i;
+            int xyzw = 4 * i;
+            Vector3 position = transform.MultiplyPoint3x4(new Vector3(
+                sourcePositions[xyz], sourcePositions[xyz + 1], sourcePositions[xyz + 2]));
+            transformedPositions[i, 0] = position.x;
+            transformedPositions[i, 1] = position.y;
+            transformedPositions[i, 2] = position.z;
+
+            Quaternion rotation = new Quaternion(
+                sourceRotations[xyzw], sourceRotations[xyzw + 1], sourceRotations[xyzw + 2], sourceRotations[xyzw + 3]);
+            if (transformAxes)
+            {
+                rotation = rotation.normalized;
+                // Forward and up define the ellipsoid orientation. Reversing its third axis preserves its shape.
+                rotation = Quaternion.LookRotation(
+                    transform.MultiplyVector(rotation * Vector3.forward) / nodeScale,
+                    transform.MultiplyVector(rotation * Vector3.up) / nodeScale);
+            }
+            transformedRotations[i, 0] = rotation.x;
+            transformedRotations[i, 1] = rotation.y;
+            transformedRotations[i, 2] = rotation.z;
+            transformedRotations[i, 3] = rotation.w;
+            for (int axis = 0; axis < 3; axis++)
+                transformedScales[i, axis] = nodeScale * sourceScales[xyz + axis];
+        }
+
+        ReplaceTensor(ref positions, transformedPositions);
+        ReplaceTensor(ref rotations, transformedRotations);
+        ReplaceTensor(ref scales, transformedScales);
+    }
+
+    private static void ReplaceTensor(ref DataTree tensor, float[,] values)
+    {
+        DataTree original = tensor;
+        tensor = DataTree.CreateTensor(values);
+        original.Dispose();
     }
 
     private static DataTree[] LoadGaussianSphericalHarmonics(Primitive primitive, long gaussianCount)

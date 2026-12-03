@@ -71,7 +71,7 @@ namespace Interdigital.Arf
         public void SetStitching(
             DataTree faces,
             DataTree baryCenters,
-            DataTree displacements,
+            DataTree displacements = null,
             DataTree distances = null
         )
         {
@@ -87,11 +87,13 @@ namespace Interdigital.Arf
                 throw new ArgumentException("The face tensor must have shape [gaussianCount].", nameof(faces));
 
             ValidateTensor(baryCenters, nameof(baryCenters), count, 3);
-            if (ReferenceEquals(displacements, null) == ReferenceEquals(distances, null))
-                throw new ArgumentException("Exactly one of displacements or distances is required.");
-            if (!ReferenceEquals(displacements, null))
+            bool hasDisplacements = !ReferenceEquals(displacements, null);
+            bool hasDistances = !ReferenceEquals(distances, null);
+            if (hasDisplacements && hasDistances)
+                throw new ArgumentException("Specify either displacements or distances for stitching.");
+            if (hasDisplacements)
                 ValidateTensor(displacements, nameof(displacements), count, 3);
-            else
+            if (hasDistances)
                 ValidateTensor(distances, nameof(distances), count);
     
             isStitched = true;
@@ -101,7 +103,7 @@ namespace Interdigital.Arf
             this.distances = distances;
         }
 
-        private static void ValidateTensor(DataTree tensor, string name, long expectedCount,
+        internal static void ValidateTensor(DataTree tensor, string name, long expectedCount,
             params long[] trailingDimensions)
         {
             if (ReferenceEquals(tensor, null) || !tensor.IsValid() || !tensor.IsTensor())

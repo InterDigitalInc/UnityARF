@@ -70,14 +70,16 @@ namespace Interdigital.Arf
             uint[] faceIds = model.faces.GetValues<uint>();
             float[] bary = model.baryCenters.GetValues<float>();
             useDistances = !ReferenceEquals(model.distances, null);
-            float[] offsets = (useDistances ? model.distances : model.displacements).GetValues<float>();
+            float[] offsets = (useDistances ? model.distances : model.displacements)?.GetValues<float>();
             int count = checked((int)model.count);
-            if (faceIds.Length != count || bary.Length != 3 * count || offsets.Length != (useDistances ? count : 3 * count))
+            if (faceIds.Length != count || bary.Length != 3 * count ||
+                (offsets != null && offsets.Length != (useDistances ? count : 3 * count)))
                 throw new ArgumentException("Stitching data does not match the splat count.", nameof(model));
 
             var indices = new NativeArray<Vector3Int>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
             var normalizedWeights = new NativeArray<Vector3>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-            var unityOffsets = new NativeArray<Vector3>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            var unityOffsets = new NativeArray<Vector3>(count, Allocator.Persistent,
+                offsets == null ? NativeArrayOptions.ClearMemory : NativeArrayOptions.UninitializedMemory);
             try
             {
             uint vertexCount = checked((uint)source.sharedMesh.vertexCount);
@@ -104,6 +106,8 @@ namespace Interdigital.Arf
                     throw new ArgumentException($"Gaussian {g} has invalid barycentric weights.", nameof(model));
                 normalizedWeights[g] = new Vector3(w0 / sum, w1 / sum, w2 / sum);
 
+                if (offsets == null)
+                    continue;
                 if (useDistances)
                 {
                     if (!IsFinite(offsets[g]))
